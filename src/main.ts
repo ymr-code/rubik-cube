@@ -1,8 +1,11 @@
-
 import * as THREE from 'three';
 import './style.css';
 import { createCube } from './cube';
-import { AnimationController } from './animation';
+import { AnimationController, FAST_SPEED } from './animation';
+import { solvedCube, type CubeState } from './model/cubeState';
+import { applyMove } from './model/moveEngine';
+import { generateScramble } from './model/scramble';
+import { FBFSolver } from './solver/fbfSolver';
 
 const scene = new THREE.Scene();
 
@@ -33,14 +36,20 @@ rubiksCube.rotation.y = 0.6;
 scene.add(rubiksCube);
 
 
-function makeMove(move: string) {
-    animation.startMove(move);
-}
+// Mathematical model of the cube; every move on screen is mirrored here.
+let state: CubeState = solvedCube;
 
+function track(moves: string[]) {
+    for (const move of moves) {
+        state = applyMove(state, move);
+    }
+}
 
 
 const controls = document.createElement("div");
 controls.id = "controls";
+
+const moveButtons: HTMLButtonElement[] = [];
 
 const faces = ["R", "L", "U", "D", "F", "B"];
 
@@ -56,14 +65,68 @@ for (const face of faces) {
         button.textContent = move;
 
         button.addEventListener("click", () => {
-            makeMove(move);
+            track([move]);
+            animation.play([move]);
         });
 
+        moveButtons.push(button);
         row.appendChild(button);
     }
 
     controls.appendChild(row);
 }
+
+function createActionButton(label: string, onClick: () => void) {
+
+    const row = document.createElement("div");
+    row.className = "button-row";
+
+    const button = document.createElement("button");
+
+    button.textContent = label;
+    button.addEventListener("click", onClick);
+
+    row.appendChild(button);
+    controls.appendChild(row);
+
+    return button;
+}
+
+function setEnabled(moves: boolean, scramble: boolean, solve: boolean) {
+    moveButtons.forEach(button => button.disabled = !moves);
+    scrambleButton.disabled = !scramble;
+    solveButton.disabled = !solve;
+}
+
+const scrambleButton = createActionButton("Karıştır", async () => {
+
+    setEnabled(false, false, false);
+
+    const scramble = generateScramble();
+
+    track(scramble);
+    await animation.play(scramble, FAST_SPEED);
+
+    // After scrambling only the solve button is available.
+    setEnabled(false, false, true);
+});
+
+const solveButton = createActionButton("Artıyı Çöz", async () => {
+
+    setEnabled(false, false, false);
+
+    try {
+        const solver = new FBFSolver(state);
+        solver.solveCross();
+
+        const solution = solver.getSolution();
+
+        track(solution);
+        await animation.play(solution);
+    } finally {
+        setEnabled(true, true, true);
+    }
+});
 
 document.body.appendChild(controls);
 
@@ -102,7 +165,7 @@ renderer.domElement.addEventListener('pointerleave', () => {
     isDragging = false;
 });
 
- 
+
 let previousTime = 0;
 
 function animate(time: number) {

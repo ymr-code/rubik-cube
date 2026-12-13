@@ -1,5 +1,15 @@
-
 import * as THREE from 'three';
+
+const SPACING = 1.02;
+
+export const NORMAL_SPEED = Math.PI;     // rad/s: a quarter turn takes 0.5 s
+export const FAST_SPEED = Math.PI * 6;   // used for scrambling
+
+interface QueuedMove {
+    move: string;
+    speed: number;
+    onDone?: () => void;
+}
 
 export class AnimationController {
 
@@ -13,7 +23,10 @@ export class AnimationController {
     private targetAngle = 0;
     private currentAngle = 0;
 
-    private rotationSpeed = Math.PI;
+    private rotationSpeed = NORMAL_SPEED;
+    private onDone: (() => void) | undefined;
+
+    private queue: QueuedMove[] = [];
 
     constructor(rubiksCube: THREE.Group, cubies: THREE.Mesh[]) {
 
@@ -22,11 +35,83 @@ export class AnimationController {
 
     }
 
-    public startMove(move: string) {
-        
-    if (this.rotatingGroup !== null) {
-        return;
+    // True while a move is turning or moves are waiting in the queue.
+    public get busy(): boolean {
+        return this.rotatingGroup !== null || this.queue.length > 0;
     }
+
+    // Queues the moves; resolves once the last one has finished.
+    public play(moves: string[], speed = NORMAL_SPEED): Promise<void> {
+
+        return new Promise(resolve => {
+
+            if (moves.length === 0) {
+                resolve();
+                return;
+            }
+
+            moves.forEach((move, i) => {
+                this.queue.push({
+                    move,
+                    speed,
+                    onDone: i === moves.length - 1 ? resolve : undefined
+                });
+            });
+
+        });
+
+    }
+
+    public update(deltaTime: number) {
+
+        if (this.rotatingGroup === null) {
+            this.startNext();
+        }
+
+        const group = this.rotatingGroup;
+
+        if (group === null) {
+            return;
+        }
+
+        const remaining = this.targetAngle - this.currentAngle;
+
+        const step = Math.sign(remaining) *
+            Math.min(
+                Math.abs(remaining),
+                this.rotationSpeed * deltaTime
+            );
+
+        this.currentAngle += step;
+
+        group.quaternion.setFromAxisAngle(
+            this.rotationAxis,
+            this.currentAngle
+        );
+
+        if (Math.abs(remaining) <= Math.abs(step)) {
+            this.finishMove(group);
+        }
+
+    }
+
+    private startNext() {
+
+        const next = this.queue.shift();
+
+        if (!next) {
+            return;
+        }
+
+        this.rotationSpeed = next.speed;
+        this.onDone = next.onDone;
+
+        this.beginMove(next.move);
+
+    }
+
+    private beginMove(move: string) {
+
         const face = move[0];
 
         let direction: number;
@@ -64,7 +149,7 @@ export class AnimationController {
                 break;
 
             default:
-                return;
+                throw new Error(`Invalid move: ${move}`);
         }
 
         let angle = direction === 1 ? -Math.PI / 2 : Math.PI / 2;
@@ -95,43 +180,32 @@ export class AnimationController {
 
     }
 
-    public update(deltaTime: number) {
+    private finishMove(group: THREE.Group) {
 
-        if (this.rotatingGroup === null) {
-            return;
-        }
-
-        const remaining = this.targetAngle - this.currentAngle;
-
-        const step = Math.sign(remaining) *
-            Math.min(
-                Math.abs(remaining),
-                this.rotationSpeed * deltaTime
-            );
-
-        this.currentAngle += step;
-
-        this.rotatingGroup.quaternion.setFromAxisAngle(
+        group.quaternion.setFromAxisAngle(
             this.rotationAxis,
-            this.currentAngle
+            this.targetAngle
         );
 
-        if (Math.abs(remaining) <= Math.abs(step)) {
+        for (const cubie of [...group.children]) {
+            this.rubiksCube.attach(cubie);
 
-            this.rotatingGroup.quaternion.setFromAxisAngle(
-                this.rotationAxis,
-                this.targetAngle
+            // Remove floating point drift so it can't build up over many moves.
+            cubie.position.set(
+                Math.round(cubie.position.x / SPACING) * SPACING,
+                Math.round(cubie.position.y / SPACING) * SPACING,
+                Math.round(cubie.position.z / SPACING) * SPACING
             );
-
-            for (const cubie of [...this.rotatingGroup.children]) {
-                this.rubiksCube.attach(cubie);
-            }
-
-            this.rubiksCube.remove(this.rotatingGroup);
-
-            this.rotatingGroup = null;
-
+            cubie.quaternion.normalize();
         }
+
+        this.rubiksCube.remove(group);
+
+        this.rotatingGroup = null;
+
+        const onDone = this.onDone;
+        this.onDone = undefined;
+        onDone?.();
 
     }
 
